@@ -32,7 +32,7 @@ done
 
 contents=(
     BUILD-INFO.txt DEPLOYMENT.txt .sdk-build-root build-info
-    deploy-qt-runtime.sh relocate-sdk.sh toolchain-zero2w-aarch64.cmake
+    deploy-qt-runtime.sh relocate-sdk.sh register-qtcreator-kit.sh toolchain-zero2w-aarch64.cmake
     toolchains/"$GNU_TOOLCHAIN_DIR" sysroot qt-target "host-tools/Qt/$QT_VERSION/gcc_64"
     dependencies/openssl diagnostics
 )

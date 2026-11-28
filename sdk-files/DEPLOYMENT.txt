@@ -6,7 +6,12 @@ Installing this SDK (on an x86_64 Linux build host):
 The SDK was built in /opt/rpi-zero2w-aarch64-qt and works there unchanged.
 After extracting it anywhere else, run once:
   bash ./relocate-sdk.sh
-Building an application:
+Qt Creator (close it first; adds compilers, Qt, debugger, sysroot and kit):
+  bash ./register-qtcreator-kit.sh --device <pi-ip> --user <pi-user>
+  The kit "Raspberry Pi Zero 2 W AArch64 Qt 6.8.3" then appears under
+  Preferences > Kits. Debugging needs gdb-multiarch on the host
+  (sudo apt install gdb-multiarch) and gdbserver on the Pi.
+Building an application from the command line:
   /opt/rpi-zero2w-aarch64-qt/qt-target/bin/qt-cmake -S app -B build -G Ninja
   cmake --build build
 
