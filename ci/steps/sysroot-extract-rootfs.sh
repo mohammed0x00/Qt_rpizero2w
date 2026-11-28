@@ -34,9 +34,16 @@ grep -qi 'bookworm' "$mount_dir/etc/os-release" || die "The selected image is no
 
 say "Extracting the Bookworm arm64 sysroot"
 mkdir -p "$ROOT/sysroot"
-sudo rsync -aHAX --delete "$mount_dir/" "$ROOT/sysroot/"
+# Device nodes, FIFOs and sockets are never used by a cross-compiler and
+# cannot be recreated by an unprivileged tar, so pseudo-filesystem contents
+# are skipped (the empty directories are kept).
+sudo rsync -aHAX --delete --no-devices --no-specials \
+    --exclude='/dev/*' --exclude='/proc/*' --exclude='/sys/*' --exclude='/run/*' \
+    "$mount_dir/" "$ROOT/sysroot/"
 sudo chown -R "$(id -u):$(id -g)" "$ROOT/sysroot"
 chmod -R u+rwX "$ROOT/sysroot"   # later stages must be able to pack every file
+special="$(find "$ROOT/sysroot" \( -type b -o -type c -o -type p -o -type s \) -print -delete | wc -l)"
+printf 'Removed %s special files\n' "$special"
 printf '%s\n' "$(basename "$image")" > "$ROOT/sysroot/.rpi-zero2w-aarch64-managed"
 
 cleanup
