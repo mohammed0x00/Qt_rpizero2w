@@ -68,28 +68,7 @@ tar -xJf rpi-zero2w-aarch64-qt-6.8.3-sdk.tar.xz -C /opt
 ```
 
 If you extract the SDK somewhere else, run `bash relocate-sdk.sh` in its root
-once.
-
-### Qt Creator kit
-
-With Qt Creator closed, run:
-
-```bash
-bash /opt/rpi-zero2w-aarch64-qt/register-qtcreator-kit.sh --device <pi-ip> --user <pi-user>
-```
-
-This uses Qt Creator's `sdktool` to add the same kit you set up by hand.
-
-| Kit setting | Value |
-|---|---|
-| C/C++ compiler | `toolchains/arm-gnu-toolchain-12.2.rel1-…/bin/aarch64-none-linux-gnu-gcc` / `g++` |
-| Qt version | `qt-target/bin/qmake` (Embedded Linux type) |
-| Sysroot | `sysroot` |
-| Debugger | `gdb-multiarch`, or the toolchain's own `aarch64-none-linux-gnu-gdb` if that one runs on your host |
-| Device | Generic Linux device for the Pi (only with `--device`) |
-| CMake | Ninja, plus `CMAKE_TOOLCHAIN_FILE`, `CMAKE_PREFIX_PATH`, `Qt6_DIR`, `QT_HOST_PATH` and `QT_QMAKE_EXECUTABLE` |
-
-Running it again replaces the kit, and `--remove` deletes it. `DEPLOYMENT.txt` and `deploy-qt-runtime.sh` in the SDK explain how to
+once. `DEPLOYMENT.txt` and `deploy-qt-runtime.sh` in the SDK explain how to
 deploy to the Pi.
 
 ## Differences from running the script locally
