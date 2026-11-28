@@ -1,0 +1,394 @@
+# Cross-builds Qt 6.8.3 for the Raspberry Pi Zero 2 W (Cortex-A53,
+# Raspberry Pi OS Bookworm arm64) and publishes a compressed SDK containing
+# the cross toolchain, the sysroot, target Qt and host Qt.
+#
+# Stage graph (each box is a job; long builds are split so that every job
+# stays well under the 6-hour limit of GitHub-hosted runners):
+#
+#   plan ─┬─ toolchain ── sysroot ─┐
+#         └─ host-qt ──────────────┴─ qtbase ── quick ─┬─ network ───────────────┐
+#                                                      └─ tools-3d ── media ── extras ┴─ package ── release
+#
+# "network" does not depend on any module in tools-3d/media/extras, so it runs
+# in parallel with them. A failed job can be re-run on its own ("Re-run failed
+# jobs"): earlier stages' artifacts are reused and ccache speeds up the retry.
+name: Build Qt SDK for Raspberry Pi Zero 2 W
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_modules:
+        description: Comma-separated add-on modules not to build (e.g. qt3d,qtquick3dphysics)
+        type: string
+        default: ""
+      trim_sysroot:
+        description: Remove docs, locales, icons, browsers and firmware from the sysroot
+        type: boolean
+        default: true
+      create_release:
+        description: Publish the compressed SDK as a GitHub release
+        type: boolean
+        default: true
+      image_url:
+        description: Raspberry Pi OS Bookworm arm64 image (.img.xz)
+        type: string
+        default: https://downloads.raspberrypi.com/raspios_arm64/images/raspios_arm64-2025-05-13/2025-05-13-raspios-bookworm-arm64.img.xz
+
+concurrency:
+  group: qt-sdk-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SDK_ROOT: /opt/rpi-zero2w-aarch64-qt
+  SKIP_MODULES: ${{ inputs.skip_modules }}
+  IMAGE_URL: ${{ inputs.image_url }}
+  # Module groups, in the dependency order of the original script.
+  STAGE_MODULES_QUICK: qtshadertools qtsvg qtimageformats qtlanguageserver qtdeclarative
+  STAGE_MODULES_NETWORK: >-
+    qtserialport qtserialbus qtwebsockets qthttpserver qtnetworkauth qtpositioning
+    qtlocation qtsensors qtconnectivity qtwebchannel qtscxml qtremoteobjects qt5compat
+  STAGE_MODULES_TOOLS_3D: qttools qttranslations qtquicktimeline qtquick3d qtquick3dphysics
+  STAGE_MODULES_MEDIA: qtmultimedia qtspeech qtcharts qtdatavis3d qtgraphs qtlottie
+  STAGE_MODULES_EXTRAS: qt3d qtvirtualkeyboard qtwayland qtgrpc qtquickeffectmaker
+
+jobs:
+  # ------------------------------------------------------------------ stage 0
+  plan:
+    name: 0 · Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      quick: ${{ env.STAGE_MODULES_QUICK }}
+      network: ${{ env.STAGE_MODULES_NETWORK }}
+      tools-3d: ${{ env.STAGE_MODULES_TOOLS_3D }}
+      media: ${{ env.STAGE_MODULES_MEDIA }}
+      extras: ${{ env.STAGE_MODULES_EXTRAS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate inputs and show the build plan
+        run: ci/steps/plan.sh
+
+  # ------------------------------------------------------------------ stage 1
+  toolchain:
+    name: 1 · Cross toolchain
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up runner
+        uses: ./.github/actions/setup-runner
+      - name: Download Arm GNU Toolchain
+        run: ci/steps/toolchain-download.sh
+      - name: Extract and check GCC 12
+        run: ci/steps/toolchain-extract.sh
+      - name: Pack toolchain
+        run: ci/steps/pack.sh toolchain toolchains
+      - uses: actions/upload-artifact@v4
+        with:
+          name: toolchain
+          path: ${{ runner.temp }}/sdk-artifacts/toolchain.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  host-qt:
+    name: 1 · Host Qt tools
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up runner
+        uses: ./.github/actions/setup-runner
+      - name: Install Qt x86_64 host tools (aqtinstall)
+        run: ci/steps/host-qt-install.sh
+      - name: Check host code generators
+        run: ci/steps/host-qt-check.sh
+      - name: Pack host Qt
+        run: ci/steps/pack.sh host-qt host-tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-qt
+          path: ${{ runner.temp }}/sdk-artifacts/host-qt.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ stage 2
+  sysroot:
+    name: 2 · Sysroot
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up runner
+        uses: ./.github/actions/setup-runner
+        with:
+          free-disk: "true"
+      - uses: actions/download-artifact@v4
+        with:
+          name: toolchain
+          path: ${{ runner.temp }}/sdk-artifacts
+      - name: Unpack toolchain
+        run: ci/steps/unpack.sh toolchain
+      - name: Download Raspberry Pi OS image
+        id: image
+        run: ci/steps/sysroot-download-image.sh
+      - name: Extract root filesystem
+        run: ci/steps/sysroot-extract-rootfs.sh "${{ steps.image.outputs.image }}"
+      - name: Add glibc development files from the toolchain
+        run: ci/steps/sysroot-toolchain-overlay.sh
+      - name: Add EGLFS/KMS development packages
+        run: ci/steps/sysroot-dev-packages.sh graphics
+      - name: Add add-on module development packages
+        run: ci/steps/sysroot-dev-packages.sh modules
+      - name: Prepare OpenSSL (runtime TLS backend)
+        run: ci/steps/sysroot-openssl.sh
+      - name: Trim sysroot
+        if: inputs.trim_sysroot
+        run: ci/steps/sysroot-trim.sh
+      - name: Write CMake toolchain file
+        run: ci/steps/write-toolchain-file.sh
+      - name: Test C/C++ cross compilation
+        run: ci/steps/toolchain-test.sh
+      - name: Pack sysroot
+        run: ci/steps/pack.sh sysroot sysroot dependencies/openssl toolchain-zero2w-aarch64.cmake
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sysroot
+          path: ${{ runner.temp }}/sdk-artifacts/sysroot.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------ stage 3
+  qtbase:
+    name: 3 · qtbase
+    needs: [sysroot, host-qt]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up runner
+        uses: ./.github/actions/setup-runner
+        with:
+          free-disk: "true"
+          ccache: "true"
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-qtbase-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-qtbase-
+      - uses: actions/download-artifact@v4
+        with:
+          name: toolchain
+          path: ${{ runner.temp }}/sdk-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: sysroot
+          path: ${{ runner.temp }}/sdk-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-qt
+          path: ${{ runner.temp }}/sdk-artifacts
+      - name: Unpack SDK parts
+        run: ci/steps/unpack.sh toolchain sysroot host-qt
+      - name: Download qtbase sources
+        run: ci/steps/qt-sources.sh qtbase
+      - name: Configure qtbase
+        run: ci/steps/qtbase-configure.sh
+      - name: Verify TLS and graphics features
+        run: ci/steps/qtbase-verify.sh
+      - name: Build qtbase
+        run: ci/steps/qtbase-build.sh
+      - name: Install qtbase
+        run: ci/steps/qtbase-install.sh
+      - name: ccache statistics
+        if: always()
+        run: ccache --show-stats || true
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-qtbase-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-qtbase-attempt${{ github.run_attempt }}
+          path: |
+            ${{ env.SDK_ROOT }}/qt-build/qtbase/config.summary
+            ${{ env.SDK_ROOT }}/qt-build/qtbase/CMakeCache.txt
+            ${{ env.SDK_ROOT }}/qt-build/qtbase/CMakeFiles/CMakeConfigureLog.yaml
+            ${{ env.SDK_ROOT }}/qt-build/qtbase/.ninja_log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Pack qt-target
+        run: ci/steps/pack.sh qt-target-qtbase qt-target qt-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qt-target-qtbase
+          path: ${{ runner.temp }}/sdk-artifacts/qt-target-qtbase.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  # ------------------------------------------------------------ stages 4 - 8
+  quick:
+    name: 4 · Qt Quick
+    needs: [plan, qtbase]
+    uses: ./.github/workflows/qt-modules-stage.yml
+    with:
+      stage: quick
+      modules: ${{ needs.plan.outputs.quick }}
+      base: qt-target-qtbase
+      skip_modules: ${{ inputs.skip_modules }}
+      sdk_root: /opt/rpi-zero2w-aarch64-qt
+
+  network:
+    name: 5 · Network, serial, positioning
+    needs: [plan, quick]
+    uses: ./.github/workflows/qt-modules-stage.yml
+    with:
+      stage: network
+      modules: ${{ needs.plan.outputs.network }}
+      base: qt-target-quick
+      skip_modules: ${{ inputs.skip_modules }}
+      sdk_root: /opt/rpi-zero2w-aarch64-qt
+
+  tools-3d:
+    name: 6 · Tools and Quick 3D
+    needs: [plan, quick]
+    uses: ./.github/workflows/qt-modules-stage.yml
+    with:
+      stage: tools-3d
+      modules: ${{ needs.plan.outputs.tools-3d }}
+      base: qt-target-quick
+      skip_modules: ${{ inputs.skip_modules }}
+      sdk_root: /opt/rpi-zero2w-aarch64-qt
+
+  media:
+    name: 7 · Multimedia and charts
+    needs: [plan, tools-3d]
+    uses: ./.github/workflows/qt-modules-stage.yml
+    with:
+      stage: media
+      modules: ${{ needs.plan.outputs.media }}
+      base: qt-target-tools-3d
+      skip_modules: ${{ inputs.skip_modules }}
+      sdk_root: /opt/rpi-zero2w-aarch64-qt
+
+  extras:
+    name: 8 · 3D, keyboard, Wayland, gRPC
+    needs: [plan, media]
+    uses: ./.github/workflows/qt-modules-stage.yml
+    with:
+      stage: extras
+      modules: ${{ needs.plan.outputs.extras }}
+      base: qt-target-media
+      skip_modules: ${{ inputs.skip_modules }}
+      sdk_root: /opt/rpi-zero2w-aarch64-qt
+
+  # ------------------------------------------------------------------ stage 9
+  package:
+    name: 9 · Verify and package SDK
+    needs: [network, extras]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up runner
+        uses: ./.github/actions/setup-runner
+        with:
+          free-disk: "true"
+      - uses: actions/download-artifact@v4
+        with:
+          name: toolchain
+          path: ${{ runner.temp }}/sdk-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: sysroot
+          path: ${{ runner.temp }}/sdk-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: host-qt
+          path: ${{ runner.temp }}/sdk-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: qt-target-extras
+          path: ${{ runner.temp }}/sdk-artifacts
+      - uses: actions/download-artifact@v4
+        with:
+          name: qt-target-network
+          path: ${{ runner.temp }}/sdk-artifacts
+      - name: Unpack and merge the two module branches
+        run: ci/steps/unpack.sh toolchain sysroot host-qt qt-target-extras qt-target-network
+      - name: Install OpenSSL runtime libraries
+        run: ci/steps/finalize-openssl-runtime.sh
+      - name: Cross-build the TLS diagnostic (qt-network-check)
+        run: ci/steps/finalize-network-check.sh
+      - name: Add deployment helpers
+        run: ci/steps/finalize-deploy-helpers.sh
+      - name: Verify the SDK
+        run: ci/steps/finalize-verify.sh
+      - name: Compress the SDK (xz -9e)
+        id: package
+        env:
+          PACKAGE_DIR: ${{ runner.temp }}/sdk-package
+        run: ci/steps/package-sdk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpi-zero2w-aarch64-qt-6.8.3-sdk
+          path: ${{ runner.temp }}/sdk-package/
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  # ----------------------------------------------------------------- stage 10
+  release:
+    name: 10 · Publish release
+    needs: package
+    if: inputs.create_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpi-zero2w-aarch64-qt-6.8.3-sdk
+          path: sdk
+      - name: Write release notes
+        run: |
+          {
+            echo "Qt 6.8.3 cross-compilation SDK for the Raspberry Pi Zero 2 W (Cortex-A53, Raspberry Pi OS Bookworm arm64)."
+            echo
+            echo "Contains the Arm GNU 12.2.rel1 cross toolchain, the Bookworm arm64 sysroot, target Qt (EGLFS KMS/GBM + LinuxFB, OpenSSL runtime TLS), host Qt tools and deployment helpers."
+            echo
+            echo '```bash'
+            if ls sdk/*.part-* >/dev/null 2>&1; then
+              echo "cat ${{ needs.package.outputs.name }}.tar.xz.part-* > ${{ needs.package.outputs.name }}.tar.xz"
+            fi
+            echo "sha256sum -c SHA256SUMS"
+            echo "sudo mkdir -p /opt/rpi-zero2w-aarch64-qt && sudo chown \"\$USER\" /opt/rpi-zero2w-aarch64-qt"
+            echo "tar -xJf ${{ needs.package.outputs.name }}.tar.xz -C /opt"
+            echo '```'
+            echo
+            echo "Extracted elsewhere? Run \`bash relocate-sdk.sh\` in the SDK root once. See DEPLOYMENT.txt inside the SDK."
+          } > notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: qt-6.8.3-rpi-zero2w-build${{ github.run_number }}
+          name: Qt 6.8.3 SDK for Raspberry Pi Zero 2 W (build ${{ github.run_number }})
+          body_path: notes.md
+          target_commitish: ${{ github.sha }}
+          files: sdk/*

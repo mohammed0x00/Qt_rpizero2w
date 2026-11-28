@@ -1,0 +1,121 @@
+# Reusable stage: build a group of Qt add-on modules on top of an existing
+# qt-target and hand the updated qt-target to the next stage.
+name: Qt add-on module stage
+
+on:
+  workflow_call:
+    inputs:
+      stage:
+        description: Stage name, used for the output artifact (qt-target-<stage>).
+        type: string
+        required: true
+      modules:
+        description: Space-separated modules, in build order.
+        type: string
+        required: true
+      base:
+        description: qt-target artifact this stage builds on.
+        type: string
+        required: true
+      skip_modules:
+        type: string
+        default: ""
+      sdk_root:
+        type: string
+        required: true
+      retention_days:
+        type: number
+        default: 3
+
+env:
+  SDK_ROOT: ${{ inputs.sdk_root }}
+  SKIP_MODULES: ${{ inputs.skip_modules }}
+
+jobs:
+  build:
+    name: Build ${{ inputs.stage }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up runner
+        uses: ./.github/actions/setup-runner
+        with:
+          free-disk: "true"
+          ccache: "true"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ inputs.stage }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ inputs.stage }}-
+
+      - name: Download toolchain
+        uses: actions/download-artifact@v4
+        with:
+          name: toolchain
+          path: ${{ runner.temp }}/sdk-artifacts
+
+      - name: Download sysroot
+        uses: actions/download-artifact@v4
+        with:
+          name: sysroot
+          path: ${{ runner.temp }}/sdk-artifacts
+
+      - name: Download host Qt
+        uses: actions/download-artifact@v4
+        with:
+          name: host-qt
+          path: ${{ runner.temp }}/sdk-artifacts
+
+      - name: Download ${{ inputs.base }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.base }}
+          path: ${{ runner.temp }}/sdk-artifacts
+
+      - name: Unpack SDK parts
+        run: ci/steps/unpack.sh toolchain sysroot host-qt "${{ inputs.base }}"
+
+      - name: Download module sources
+        run: ci/steps/qt-sources.sh ${{ inputs.modules }}
+
+      - name: Build and install ${{ inputs.modules }}
+        run: ci/steps/modules-build.sh ${{ inputs.modules }}
+
+      - name: ccache statistics
+        if: always()
+        run: ccache --show-stats || true
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ inputs.stage }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ inputs.stage }}-attempt${{ github.run_attempt }}
+          path: |
+            ${{ inputs.sdk_root }}/qt-build/**/config.summary
+            ${{ inputs.sdk_root }}/qt-build/**/CMakeFiles/CMakeConfigureLog.yaml
+            ${{ inputs.sdk_root }}/qt-build/**/.ninja_log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Pack qt-target
+        run: ci/steps/pack.sh "qt-target-${{ inputs.stage }}" qt-target qt-build
+
+      - name: Upload qt-target-${{ inputs.stage }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-target-${{ inputs.stage }}
+          path: ${{ runner.temp }}/sdk-artifacts/qt-target-${{ inputs.stage }}.tar.zst
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+          if-no-files-found: error

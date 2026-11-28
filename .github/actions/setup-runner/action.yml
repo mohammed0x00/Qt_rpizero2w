@@ -1,0 +1,82 @@
+name: Set up build runner
+description: >
+  Frees disk space, mounts the fixed SDK root on the disk with the most free
+  space, installs the host build tools and (optionally) configures ccache.
+
+inputs:
+  free-disk:
+    description: Remove preinstalled toolchains that the Qt build never uses (~25 GB).
+    default: "false"
+  ccache:
+    description: Route compiler calls through ccache (CCACHE_DIR is RUNNER_TEMP/ccache).
+    default: "false"
+  ccache-size:
+    description: Maximum ccache size for this stage.
+    default: 1500M
+
+runs:
+  using: composite
+  steps:
+    - name: Free disk space
+      if: inputs.free-disk == 'true'
+      shell: bash
+      run: |
+        echo "Before:"; df -h / /mnt 2>/dev/null || df -h /
+        # Run the removals in parallel; each is a large preinstalled toolchain.
+        for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+                    /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
+                    /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft \
+                    /opt/google /usr/lib/jvm /usr/local/julia* /opt/az; do
+          sudo rm -rf "$path" &
+        done
+        (sudo docker image prune --all --force >/dev/null 2>&1 || true) &
+        wait
+        echo "After:"; df -h / /mnt 2>/dev/null || df -h /
+
+    - name: Mount SDK root
+      shell: bash
+      run: |
+        # CMake records absolute paths, so every job uses the same SDK root.
+        # Back it with whichever disk has the most free space.
+        backing=/
+        root_free=$(df -Pk / | awk 'NR==2 {print $4}')
+        if mnt_free=$(df -Pk /mnt 2>/dev/null | awk 'NR==2 {print $4}') && \
+           [[ -n "$mnt_free" ]] && (( mnt_free > root_free )) && \
+           [[ "$(df -P /mnt | awk 'NR==2 {print $6}')" == /mnt ]]; then
+          backing=/mnt
+        fi
+        store="${backing%/}/sdk-work"
+        sudo mkdir -p "$store" "$SDK_ROOT"
+        sudo chown "$(id -u):$(id -g)" "$store" "$SDK_ROOT"
+        mountpoint -q "$SDK_ROOT" || sudo mount --bind "$store" "$SDK_ROOT"
+        sudo chown "$(id -u):$(id -g)" "$SDK_ROOT"
+        echo "SDK root $SDK_ROOT is backed by $backing:"
+        df -h "$SDK_ROOT"
+        echo "### Runner: $(nproc) CPUs, $(free -h | awk '/^Mem:/ {print $2}') RAM, $(df -h --output=avail "$SDK_ROOT" | tail -1 | tr -d ' ') free on ${backing}" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Install host build tools
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        # The original host package list, plus zstd/ccache for this workflow
+        # and wayland-scanner (libwayland-bin), which qtwayland runs on the host.
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+          build-essential cmake ninja-build git curl wget xz-utils rsync \
+          python3 python3-venv python3-pip pkg-config file binutils \
+          dpkg-dev debian-archive-keyring util-linux zstd ccache libwayland-bin >/dev/null
+        cmake --version | head -n1; ninja --version; gcc --version | head -n1
+
+    - name: Configure ccache
+      if: inputs.ccache == 'true'
+      shell: bash
+      run: |
+        {
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+          echo "CCACHE_BASEDIR=$SDK_ROOT"
+          echo "CCACHE_MAXSIZE=${{ inputs.ccache-size }}"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CCACHE_COMPRESS=true"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/ccache"

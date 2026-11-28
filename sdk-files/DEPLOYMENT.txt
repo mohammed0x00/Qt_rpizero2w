@@ -1,0 +1,57 @@
+Qt 6.8.3 / Pi Zero 2 W / Bookworm arm64
+
+Installing this SDK (on an x86_64 Linux build host):
+  sudo mkdir -p /opt/rpi-zero2w-aarch64-qt && sudo chown "$USER" /opt/rpi-zero2w-aarch64-qt
+  tar -xJf rpi-zero2w-aarch64-qt-6.8.3-sdk.tar.xz -C /opt
+The SDK was built in /opt/rpi-zero2w-aarch64-qt and works there unchanged.
+After extracting it anywhere else, run once:
+  bash ./relocate-sdk.sh
+Building an application:
+  /opt/rpi-zero2w-aarch64-qt/qt-target/bin/qt-cmake -S app -B build -G Ninja
+  cmake --build build
+
+Deployment (on the build host):
+  bash ./deploy-qt-runtime.sh /path/to/package/opt/sterilizer-conveyor
+Copy the application executable and assest/ folder into that same directory.
+Run this helper AFTER the existing DEB script has staged files, but BEFORE
+dpkg-deb builds the package. A packaging script that only copies selected
+plugin types must also include plugins/tls and lib/libssl.so.3/libcrypto.so.3.
+An old DEB package is not updated just by rebuilding the SDK.
+The helper copies Qt libraries, all Qt plugins, QML modules, OpenSSL libraries,
+license notices, qt.conf, a runtime wrapper and the TLS diagnostic.
+It overwrites files with matching names; it does not delete unrelated files
+or replace your existing application launcher. Avoid mixing different Qt SDKs.
+
+On Raspberry Pi OS (64-bit Bookworm, or a compatible newer userland):
+  sudo apt update
+  sudo apt install ca-certificates
+  sudo update-ca-certificates
+  cd /opt/sterilizer-conveyor
+  ./check-qt-network.sh
+  ./check-qt-network.sh https://example.com
+  ./run-with-qt-runtime.sh ./appsterilizerConveyor
+The first check is local, with no network request. It must report SSL supported:
+true, an OpenSSL backend, an OpenSSL runtime version, and the https scheme.
+The optional URL checks network access, the TLS handshake and certificates.
+If needed: QT_DEBUG_PLUGINS=1 ./check-qt-network.sh
+Use a correct system clock and an installed CA trust store. Certificate
+verification stays enabled. System graphics/font/input dependencies are still
+provided by Raspberry Pi OS / your DEB package; no glibc is bundled.
+Graphics: this SDK contains two platform plugins.
+  eglfs (default)   GPU rendering through KMS/GBM and OpenGL ES 2 (Mesa vc4).
+                    Needs dtoverlay=vc4-kms-v3d in /boot/firmware/config.txt
+                    and no desktop/compositor holding the display.
+  linuxfb           QT_QPA_PLATFORM=linuxfb; software rendering to /dev/fb0.
+The wrapper preserves existing input/platform environment settings. It sets
+QT_QPA_EGLFS_INTEGRATION=eglfs_kms for eglfs, and QT_QUICK_BACKEND=software
+only for linuxfb.
+Runtime libraries needed on the device (present on standard images):
+  sudo apt install libegl1 libgles2 libgbm1 libdrm2 libinput10 libudev1 libxkbcommon0
+Run as root, or as a user in the video, render and input groups.
+Optional EGLFS settings: QT_QPA_EGLFS_KMS_CONFIG=/path/kms.json (output/mode),
+QT_QPA_EGLFS_HIDECURSOR=1, QT_QPA_EVDEV_TOUCHSCREEN_PARAMETERS=/dev/input/...
+(with QT_QPA_EGLFS_NO_LIBINPUT=1 to use evdev instead of libinput).
+
+QML reference/anchor warnings and TCP socket lifecycle errors are application
+source issues and require the C++/QML changes described separately. This SDK
+update addresses the missing HTTPS/TLS support and its deployment.
