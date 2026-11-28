@@ -15,6 +15,16 @@ for entry in "${HOST_QT_TOOLS[@]}"; do
     fi
 done
 [[ -n "$(find "$HOST_QT" -type f -name qmlcachegen -print -quit)" ]] || missing+=( "qmlcachegen" )
+# Every host tool must also start on this runner (no unresolved libraries).
+for entry in "${HOST_QT_TOOLS[@]}"; do
+    module="${entry%%:*}" tool="${entry#*:}"
+    module_selected "$module" && [[ -x "$HOST_QT/$tool" ]] || continue
+    unresolved="$(ldd "$HOST_QT/$tool" | awk '/not found/ {print $1}' | sort -u | paste -sd' ')"
+    if [[ -n "$unresolved" ]]; then
+        missing+=( "$tool cannot start; missing host libraries: $unresolved" )
+    fi
+done
+"$HOST_QT/bin/qsb" --version >/dev/null 2>&1 || missing+=( "bin/qsb does not run on this host" )
 if ((${#missing[@]})); then
     printf '  %s\n' "${missing[@]}" >&2
     die "The host Qt lacks tools for the selected modules (or skip those modules)"
