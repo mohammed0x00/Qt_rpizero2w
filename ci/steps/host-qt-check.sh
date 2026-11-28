@@ -25,6 +25,10 @@ for entry in "${HOST_QT_TOOLS[@]}"; do
     fi
 done
 "$HOST_QT/bin/qsb" --version >/dev/null 2>&1 || missing+=( "bin/qsb does not run on this host" )
+# qtgrpc's host generators are protoc plugins; Qt finds protoc as WrapProtoc.
+if module_selected qtgrpc && ! command -v protoc >/dev/null 2>&1; then
+    missing+=( "qtgrpc needs the host Protobuf compiler (protoc)" )
+fi
 if ((${#missing[@]})); then
     printf '  %s\n' "${missing[@]}" >&2
     die "The host Qt lacks tools for the selected modules (or skip those modules)"

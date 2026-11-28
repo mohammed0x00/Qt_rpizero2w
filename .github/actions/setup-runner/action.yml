@@ -72,6 +72,11 @@ runs:
           libxcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
           libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxrender1 \
           libgssapi-krb5-2 libpcre2-16-0 libzstd1 libbrotli1 libpng16-16t64 >/dev/null
+        # Host Protobuf: the host Qt's qtprotobufgen/qtgrpcgen (used by qtgrpc)
+        # need protoc and the Protobuf CMake package (WrapProtoc).
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+          protobuf-compiler libprotobuf-dev >/dev/null
+        protoc --version
         cmake --version | head -n1; ninja --version; gcc --version | head -n1
 
     - name: Configure ccache
